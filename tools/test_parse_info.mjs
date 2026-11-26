@@ -15,6 +15,8 @@ globalThis.GM_getResourceText = (name) => {
 const {
     parseInfo,
     getCacheStatus,
+    getProviderIcon,
+    cdnIcons,
     getProviderRole,
     escapeHtml,
     createLatency,
@@ -185,6 +187,44 @@ check('Caddy is treated as a web server', () => {
     assert.equal(result.provider, 'Caddy');
     assert.equal(result.cache, 'N/A');
     assert.equal(getProviderRole(result.provider, result.server), 'WEB SERVER');
+    assert.equal(getProviderIcon(result.provider), cdnIcons.Caddy);
+});
+
+check('Web server logos and roles cover common origin servers', () => {
+    const cases = [
+        ['lighttpd/1.4.73', cdnIcons.lighttpd],
+        ['envoy', cdnIcons.Envoy],
+        ['gunicorn/21.2.0', cdnIcons.Gunicorn],
+        ['Jetty(11.0.15)', cdnIcons.Jetty],
+        ['Kestrel', cdnIcons.Kestrel],
+        ['Microsoft-IIS/10.0', cdnIcons['Microsoft-IIS']],
+        ['IIS/10.0', cdnIcons['Microsoft-IIS']],
+        ['Tomcat', cdnIcons.Tomcat],
+        ['Apache/2.4.57', cdnIcons.Apache],
+        ['Traefik', cdnIcons.Traefik],
+        ['uvicorn', cdnIcons.Uvicorn],
+        ['Varnish', cdnIcons.Varnish],
+        ['HAProxy', cdnIcons.HAProxy],
+        ['Angie/1.4.0', cdnIcons.Angie],
+    ];
+    for (const [serverHeader, expectedIcon] of cases) {
+        const result = parse({ server: serverHeader });
+        assert.equal(getProviderRole(result.provider, result.server), 'WEB SERVER', serverHeader);
+        assert.equal(getProviderIcon(result.provider), expectedIcon, serverHeader);
+    }
+    assert.equal(getProviderIcon('Apache Tomcat/10.1'), cdnIcons.Tomcat);
+    assert.equal(getProviderIcon('Apache-Coyote/1.1'), cdnIcons.Tomcat);
+});
+
+check('All provider logos use currentColor without hardcoded styles', () => {
+    for (const [name, svg] of Object.entries(cdnIcons)) {
+        assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'), `${name} should be an <svg>`);
+        assert.ok(svg.includes('viewBox="'), `${name} missing viewBox`);
+        assert.ok(svg.includes('currentColor'), `${name} should use currentColor`);
+        assert.ok(!/#[0-9a-f]{3,8}/i.test(svg), `${name} has hardcoded hex color`);
+        assert.ok(!/rgb\(/i.test(svg), `${name} has hardcoded rgb color`);
+        assert.ok(!/<style|<defs/i.test(svg), `${name} should not contain <style> or <defs>`);
+    }
 });
 
 check('Unknown response falls back safely', () => {
