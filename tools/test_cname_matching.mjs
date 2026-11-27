@@ -175,6 +175,9 @@ const fixtures = [
     ['example.tan14.net', 'TAN14 CDN'],
     ['example.flexbalancer.net', 'FlexBalancer'],
     ['example.trafficmanager.net', 'Microsoft Azure Traffic Manager'],
+    ['all.ov.qnyglobal.com', 'Sufy'],
+    ['static-sufy-com-idvpfox.qiniudns.com', 'Qiniu Cloud'],
+    ['overseaweb1.china.line.qiniudns.com', 'Qiniu Cloud'],
 ];
 
 for (const [cname, expected] of fixtures) {

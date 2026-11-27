@@ -206,6 +206,13 @@
         "cnames": ["cachefly.net", "instantcdn.net"],
         "priority": 10
     },
+    "Sufy": {
+        "headers": {
+            "x-qiniu-zone": "^(?:as|ap|eu|na|us)\\d+$"
+        },
+        "cnames": ["qnyglobal.com", "sufydns", "sufycdn"],
+        "priority": 35
+    },
     "Qiniu Cloud": {
         "headers": {
             "x-qnm-cache": null,

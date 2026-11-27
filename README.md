@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-7.66.7-blue.svg)
+![Version](https://img.shields.io/badge/version-7.66.8-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Tampermonkey](https://img.shields.io/badge/Tampermonkey-Compatible-orange.svg)
 
@@ -208,6 +208,18 @@
 ---
 
 ## 📋 版本更新
+
+### v7.66.8 (2026-11-27) - 分离 Sufy 规则与图标，修复 BytePlus `via` 节点提取
+
+#### 🔍 CDN 规则与节点修正
+
+- **新增 `Sufy` 海外品牌识别**：通过海外 `x-qiniu-zone`（`as0` 等）与 `qnyglobal.com` / `sufydns` / `sufycdn` CNAME 区分 `Sufy` 与国内 `Qiniu Cloud`。
+- **补全七牛/Sufy 缓存与节点解析**：支持 `x-qnm-cache`（如 `Miss,RawProxy`）与 `x-m-log`（`QNM:<node>`）提取，并在 `extra` 中展示 `Zone` 与 `Req-ID`。
+- **修复 `BytePlus CDN` `via` 节点遗漏**：抽取共享 `getByteViaPop`，补全 `cache08.jswxct02` 等多字母城市节点与 `live\d+\.(cn\d+)` 回退匹配，同时补充 `x-tt-trace-tag` 缓存与 `x-tt-logid` 回退。
+
+#### 🧩 品牌标识
+
+- **新增 `Sufy` 单色 SVG Logo**：按 `currentColor` 规范接入双层静态矢量图形，并通过 Shadow DOM 浅/深色渲染与回归测试。
 
 ### v7.66.7 (2026-11-27) - 修复多款品牌 SVG 图标镂空与层叠遮挡问题
 

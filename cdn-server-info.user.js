@@ -2,9 +2,9 @@
 // @name         CDN & Server Info Displayer (UI Overhaul)
 // @name:en      CDN & Server Info Displayer (UI Overhaul)
 // @namespace    http://tampermonkey.net/
-// @version      7.66.7
-// @description  [v7.66.7] 折叠入口改为 130×46px 品牌状态签；展开为边缘航图面板，显示节点、TTFB 与缓存，并适配亮暗主题。
-// @description:en [v7.66.7] Replaces the collapsed orb with a 130×46px brand status tag and an edge-atlas panel showing node, TTFB and cache in light and dark themes.
+// @version      7.66.8
+// @description  [v7.66.8] 折叠入口改为 130×46px 品牌状态签；展开为边缘航图面板，显示节点、TTFB 与缓存，并适配亮暗主题。
+// @description:en [v7.66.8] Replaces the collapsed orb with a 130×46px brand status tag and an edge-atlas panel showing node, TTFB and cache in light and dark themes.
 // @author       Zhou Sulong
 // @license      MIT
 // @match        *://*/*
@@ -15,7 +15,7 @@
 // @grant        GM_setValue
 // @grant        GM_getResourceText
 // @grant        GM_registerMenuCommand
-// @resource     cdn_rules https://raw.githubusercontent.com/zhousulong/cdn-server-info-userscript/main/cdn_rules.json?v=7.66.7
+// @resource     cdn_rules https://raw.githubusercontent.com/zhousulong/cdn-server-info-userscript/main/cdn_rules.json?v=7.66.8
 // @connect      dns.alidns.com
 // @connect      dns.google
 // @connect      1.1.1.1
@@ -112,6 +112,7 @@
             h.get('x-bdcdn-cache-status'),
             h.get('x-response-cache'),
             h.get('x-qc-cache'),
+            h.get('x-qnm-cache'),
             h.get('x-cache-lookup'),
             h.get('cache-status'),
             h.get('x-cache-status'),
@@ -161,6 +162,46 @@
             }
         }
         return fallback;
+    }
+
+    function getByteViaPop(via) {
+        if (!via) return 'N/A';
+        const pop = getAlibabaViaPop(via);
+        if (pop !== 'N/A') return pop;
+        let match = via.match(/cache\d+\.(?!l2)([a-z]{3,})/i);
+        if (match && match[1]) return match[1].toUpperCase();
+        match = via.match(/(?:ens-)?live\d+\.(cn\d+)/i);
+        return match && match[1] ? match[1].toUpperCase() : 'N/A';
+    }
+
+    function getQiniuFamilyInfo(h, provider) {
+        let cache = 'N/A';
+        const qnmCache = h.get('x-qnm-cache');
+        if (qnmCache) {
+            cache = normalizeCacheToken(qnmCache.split(',')[0]);
+        }
+        if (cache === 'N/A') cache = getCacheStatus(h);
+
+        let pop = 'N/A';
+        const mLog = h.get('x-m-log');
+        if (mLog) {
+            const match = mLog.match(/\bQNM:([a-z]{2,}\d+[a-z0-9-]*)/i);
+            if (match && match[1]) pop = match[1].toUpperCase();
+        }
+
+        const zone = h.get('x-qiniu-zone');
+        const reqId = h.get('x-m-reqid') || h.get('x-reqid');
+        const extraParts = [];
+        if (zone) extraParts.push(`Zone: ${zone}`);
+        if (reqId) extraParts.push(`Req-ID: ${reqId}`);
+
+        return {
+            provider,
+            cache,
+            pop,
+            popKind: 'node-code',
+            extra: extraParts.length ? extraParts.join(' · ') : 'N/A',
+        };
     }
 
     const customHandlers = {
@@ -549,11 +590,25 @@
                     const match = serverTiming.match(/cdn-cache;desc=([^,]+)/);
                     if (match) cache = match[1].toUpperCase();
                 }
+                if (cache === 'N/A') {
+                    const ttTrace = h.get('x-tt-trace-tag');
+                    if (ttTrace) {
+                        const match = ttTrace.match(/cdn-cache=([^;]+)/);
+                        if (match) {
+                            const normalized = normalizeCacheToken(match[1]);
+                            if (normalized !== 'N/A') cache = normalized;
+                        }
+                    }
+                }
                 if (cache === 'N/A') cache = getCacheStatus(h);
 
-                const pop = getAlibabaViaPop(h.get('via'));
+                const pop = getByteViaPop(h.get('via'));
 
-                const requestId = h.get('x-cdn-request-id') || h.get('x-tt-trace-id') || 'N/A';
+                const requestId =
+                    h.get('x-cdn-request-id') ||
+                    h.get('x-tt-trace-id') ||
+                    h.get('x-tt-logid') ||
+                    'N/A';
 
                 return {
                     provider: 'BytePlus CDN',
@@ -563,6 +618,12 @@
                     extra: `Req-ID: ${requestId}`,
                 };
             },
+        },
+        Sufy: {
+            getInfo: (h) => getQiniuFamilyInfo(h, 'Sufy'),
+        },
+        'Qiniu Cloud': {
+            getInfo: (h) => getQiniuFamilyInfo(h, 'Qiniu Cloud'),
         },
         CDNetworks: {
             getInfo: (h, rule) => {
@@ -847,24 +908,7 @@
                 }
                 if (cache === 'N/A') cache = getCacheStatus(h);
 
-                let pop = 'N/A';
-                const viaHeader = h.get('via');
-                if (viaHeader) {
-                    pop = getAlibabaViaPop(viaHeader);
-                    if (pop === 'N/A') {
-                        // Try city-bearing node names like "cache17.jswuxi-ct32" -> "JSWUXI", skipping L2 nodes.
-                        let match = viaHeader.match(/cache\d+\.(?!l2)([a-z]{3,})/i);
-                        if (match && match[1]) {
-                            pop = match[1].toUpperCase();
-                        } else {
-                            // Keep opaque numeric node IDs intact rather than treating CN as a POP.
-                            match = viaHeader.match(/(?:ens-)?live\d+\.(cn\d+)/i);
-                            if (match && match[1]) {
-                                pop = match[1].toUpperCase();
-                            }
-                        }
-                    }
-                }
+                const pop = getByteViaPop(h.get('via'));
 
                 const traceId =
                     h.get('x-tt-trace-id') ||
@@ -1626,6 +1670,7 @@
             '<svg viewBox="0 0 297.46 177"><path fill="currentColor" d="M294.73,66.51s.01,0,.02.01c-2.95-12.52-16.87-45.02-49.46-58.72-32.29-13.57-63.79-9.61-94.92,13.27-27.45,20.17-38.37,40.49-55.93,57.93-21,20.86-36.75,27.88-49.24,32.6-5.97,2.26-13.04,4.18-20.25,5.52-.55-2.81-.83-5.66-.83-8.52,0-24.43,19.8-44.23,44.23-44.23,8.28,0,16.39,2.32,23.41,6.71,5.63-6,10.61-12.2,15.78-18.45-30.9-21.66-73.5-14.17-95.16,16.72C4.32,80.85,0,94.56,0,108.6c0,3.52.27,7.03.81,10.51,0,0,0,0,0,0,1.3,8.33,4.13,16.36,8.35,23.66.02,0,.03,0,.05,0-.02.01-.04.03-.05.04,12.2,21.15,34.76,34.18,59.18,34.18,45.55,0,69.52-23.43,69.52-23.43-7.34-5.12-16.9-18.74-16.9-18.74-25.42,20.09-52.62,18-52.62,18-11.91.01-23.32-4.8-31.63-13.33-.05,0-.12,0-.17,0,20.39-4.63,35.87-13.25,47-20.03,13.69-8.35,34.29-29.38,45.1-43,17.37-21.86,40-42.77,60.69-49.33,28.9-9.15,57,3.65,70.62,21.73.03.04.08.08.14.13-5.97-1.26-12.08-1.94-18.25-1.99-22.61,0-45.25,8.81-61.18,24.5-11.59,11.4-17.23,20.65-30.08,36.06,4.83,7.36,10.57,14.07,17.08,20,1.66-2.42,11-15.64,18-24.93,9-11.82,18.14-21.27,32-26.74,17.63-7.09,36.79-5.87,52.85,2.12,1.58,3.68,2.57,8.72,2.4,16.64-3.22,35.73-33.55,58.29-63.75,58.29-32.68,0-55.69-23.52-69.53-49.8-3.27-6.21-5.64-13.14-7.87-19.14-4.37,5.94-13.58,15.63-18.27,20.14,2.84,8,6.55,15.67,11.06,22.86,3.69,5.75,13,18.76,26.31,29.06,12.1,9.33,23.71,15.06,36.84,18.33,22.18,5.33,45.55,2.03,65.39-9.22,23.42-13.42,40.01-37.98,43.37-63.61,0,0,.01.02.02.02,1.74-11.7,1.13-23.62-1.76-35.07Z"/></svg>',
         'Qiniu Cloud':
             '<svg viewBox="0 0 30.02 20"><path fill="currentColor" d="M30.02.06c-.4-.13-.84-.05-1.16.22-4.73,5.58-12.34,7.79-19.32,5.58-.45-1.63-.77-2.79-.77-2.79-.24-.67-.93-1.07-1.64-.94l.36,2.95C5.06,3.97,2.89,2.33,1.16.28.84.02.4-.07,0,.06c1.44,3.83,4.28,6.97,7.96,8.78l1,8.07s.45,3.09,3.34,3.09h6.19c2.89,0,3.34-3.09,3.34-3.09l.7-5.78c-1.88-.15-3.06,1.16-3.44,2.46-.63,2.18-.63,2.32-.75,2.71-.17.47-.59.8-1.09.87h-3.72c-.5-.07-.91-.4-1.09-.87-.16-.49-.98-3.43-1.81-6.39C18.66,12.17,27.09,7.9,30.01.09c0,0,0-.03,0-.03Z"/></svg>',
+        Sufy: '<svg viewBox="8 18 50.96 30.57"><path fill="currentColor" d="M36.4497 27.236L35.6025 26.3888C35.3729 26.1256 35.0917 25.9124 34.7762 25.7625C34.4608 25.6125 34.1179 25.529 33.7689 25.5171C33.4198 25.5052 33.072 25.5652 32.7471 25.6933C32.4222 25.8215 32.1271 26.0151 31.8802 26.262C31.6332 26.509 31.4396 26.8041 31.3115 27.129C31.1833 27.4539 31.1233 27.8017 31.1352 28.1507C31.1471 28.4998 31.2307 28.8427 31.3806 29.1581C31.5306 29.4735 31.7438 29.7548 32.007 29.9844L35.6025 33.5799L36.7845 34.7642C37.7414 35.7214 38.2789 37.0194 38.2786 38.3729C38.2784 39.7263 37.7406 41.0242 36.7834 41.9811C35.8262 42.938 34.5282 43.4754 33.1747 43.4752C31.8213 43.475 30.5234 42.9372 29.5665 41.98L16.054 28.4653L15.2068 27.6181C14.2507 26.6631 12.9547 26.1267 11.6034 26.1267C10.2521 26.1267 8.95606 26.6631 8 27.6181L25.117 44.7351L25.9642 45.5823C27.2756 46.8951 28.9206 47.825 30.7217 48.2716C32.5228 48.7183 34.4117 48.6646 36.1845 48.1165C37.9574 47.5684 39.5469 46.5467 40.7817 45.1615C42.0165 43.7763 42.8497 42.0803 43.1913 40.2564C44.0602 40.4966 44.9772 40.5022 45.8489 40.2724C46.7205 40.0427 47.5157 39.5858 48.1532 38.9485L36.4497 27.236Z"/><path fill="currentColor" fill-opacity="0.65" d="M47.2497 27.2369L40.9957 20.9852C40.0493 20.0387 38.9257 19.288 37.6892 18.7758C36.4526 18.2636 35.1273 18 33.7889 18C32.4505 18 31.1251 18.2636 29.8886 18.7758C28.652 19.288 27.5285 20.0387 26.5821 20.9852C25.6357 21.9316 24.8849 23.0551 24.3727 24.2917C23.8605 25.5282 23.5969 26.8535 23.5969 28.192C23.5969 29.5304 23.8605 30.8557 24.3727 32.0923C24.8849 33.3288 25.6357 34.4524 26.5821 35.3988L27.7664 36.5808L31.3619 40.1764C31.8486 40.6009 32.4783 40.8248 33.1238 40.8028C33.7693 40.7808 34.3823 40.5146 34.839 40.0579C35.2957 39.6012 35.5619 38.9882 35.5839 38.3427C35.6059 37.6973 35.382 37.0675 34.9574 36.5808L33.7776 35.4033L30.1821 31.8077C29.2246 30.8515 28.6863 29.554 28.6854 28.2008C28.6846 26.8475 29.2213 25.5494 30.1776 24.5919C31.1339 23.6345 32.4314 23.0961 33.7846 23.0952C35.1378 23.0944 36.4359 23.6312 37.3934 24.5874L51.1621 38.3561L51.7531 38.9494C52.7091 39.9043 54.0052 40.4407 55.3565 40.4407C56.7078 40.4407 58.0038 39.9043 58.9599 38.9494L47.2497 27.2369Z"/></svg>',
         'OVHcloud CDN':
             '<svg viewBox="0 0 78.18 47.18"><path fill="currentColor" fill-rule="evenodd" d="M73.14,2.69c7.89,14.22,6.41,31.79-3.74,44.49h-21.44l6.6-11.67h-8.73l10.29-18.13h8.78l8.24-14.67v-.02ZM30.8,47.18H8.94C-1.41,34.52-2.91,16.81,5.15,2.59l14.18,24.63L34.96,0h23l-27.15,47.16h0v.02Z"/></svg>',
         CDN77: '<svg viewBox="0 0 54.29 63.72"><path fill="currentColor" fill-rule="evenodd" d="M27.15,0C12.15,0,0,12.23,0,27.31s27.15,36.41,27.15,36.41c0,0,27.15-21.33,27.15-36.41,0-15.08-12.15-27.31-27.15-27.31 M27.15,9.75c-9.14,0-16.55,7.45-16.55,16.65s7.41,16.65,16.55,16.65,16.55-7.45,16.55-16.65-7.41-16.65-16.55-16.65 M27.14,18.89c-4.12,0-7.46,3.36-7.46,7.51s3.34,7.51,7.46,7.51,7.47-3.36,7.47-7.51-3.34-7.51-7.47-7.51"/></svg>',

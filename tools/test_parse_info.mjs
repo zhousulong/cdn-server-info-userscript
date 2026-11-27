@@ -484,6 +484,54 @@ check('Protocol names are normalized for display', () => {
     assert.equal(formatProtocol(null), null);
 });
 
+check('BytePlus CDN parses multi-letter city Via node codes', () => {
+    const result = parse({
+        server: 'TLB',
+        'x-tt-logid': '2026112707442438EB0EC64BD440296F3D',
+        'x-tt-trace-tag': 'id=16;cdn-cache=miss;type=dyn',
+        via: 'cache08.jswxct02',
+    });
+    assert.equal(result.provider, 'BytePlus CDN');
+    assert.equal(result.cache, 'MISS');
+    assert.equal(result.pop, 'JSWXCT');
+    assert.equal(result.popKind, 'node-code');
+});
+
+check('Sufy separates overseas Qiniu zones and parses QNM cache/POP', () => {
+    const result = parse({
+        server: 'openresty',
+        'x-qiniu-zone': 'as0',
+        'x-qnm-cache': 'Miss,RawProxy',
+        'x-m-log': 'QNM:dal129;QNM:dal25;SRCPROXY:dal20',
+        'x-m-reqid': 'i1niZj1y3',
+        'x-reqid': 'veAAAADiY2KB1usY',
+    });
+    assert.equal(result.provider, 'Sufy');
+    assert.equal(result.cache, 'MISS');
+    assert.equal(result.pop, 'DAL129');
+    assert.equal(result.popKind, 'node-code');
+    assert.ok(getProviderIcon('Sufy'));
+});
+
+check('Qiniu Cloud keeps domestic nodes and parses QNM cache/POP', () => {
+    const result = parse({
+        server: 'openresty',
+        'x-qnm-cache': 'Miss,RawProxy',
+        'x-m-log': 'QNM:cz30;SRCPROXY:cz17',
+        'x-m-reqid': 'lpoAABfZC4PJ1usY',
+    });
+    assert.equal(result.provider, 'Qiniu Cloud');
+    assert.equal(result.cache, 'MISS');
+    assert.equal(result.pop, 'CZ30');
+    assert.equal(result.popKind, 'node-code');
+
+    const zoned = parse({
+        'x-qiniu-zone': '0',
+        'x-reqid': '5CIAAACGo7ew1usY',
+    });
+    assert.equal(zoned.provider, 'Qiniu Cloud');
+});
+
 console.log(`detection checks: ${checks}`);
 console.log(failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
