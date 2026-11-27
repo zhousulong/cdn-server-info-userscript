@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-7.66.6-blue.svg)
+![Version](https://img.shields.io/badge/version-7.66.7-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Tampermonkey](https://img.shields.io/badge/Tampermonkey-Compatible-orange.svg)
 
@@ -208,6 +208,13 @@
 ---
 
 ## 📋 版本更新
+
+### v7.66.7 (2026-11-27) - 修复多款品牌 SVG 图标镂空与层叠遮挡问题
+
+#### 🧩 品牌标识
+
+- **静态矢量布尔重构**：针对单色 `currentColor` 渲染环境，将 `CDN77`、`EdgeNext`、`Cloudflare`、`Microsoft Azure CDN`、`HiNet CDN`、`QRATOR` 的多层覆盖或反白衬底结构替换为纯静态矢量镂空与差集路径（无 `<mask>`、无 `id`，避免 Shadow DOM 多实例 ID 冲突），彻底解决同心圆变实心水滴、斜带/文字被遮挡及反色失效问题。
+- **退化路径清理**：移除 `Apache` 图标末尾零面积退化 `<path>` 节点，并在 Shadow DOM 折叠态与展开态浅/深色主题下完成渲染复核。
 
 ### v7.66.6 (2026-11-27) - 修正 CDN 缓存与节点识别并补全 Tengine 图标
 
