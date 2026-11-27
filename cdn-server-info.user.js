@@ -2,9 +2,9 @@
 // @name         CDN & Server Info Displayer (UI Overhaul)
 // @name:en      CDN & Server Info Displayer (UI Overhaul)
 // @namespace    http://tampermonkey.net/
-// @version      7.66.5
-// @description  [v7.66.5] 折叠入口改为 130×46px 品牌状态签；展开为边缘航图面板，显示节点、TTFB 与缓存，并适配亮暗主题。
-// @description:en [v7.66.5] Replaces the collapsed orb with a 130×46px brand status tag and an edge-atlas panel showing node, TTFB and cache in light and dark themes.
+// @version      7.66.6
+// @description  [v7.66.6] 折叠入口改为 130×46px 品牌状态签；展开为边缘航图面板，显示节点、TTFB 与缓存，并适配亮暗主题。
+// @description:en [v7.66.6] Replaces the collapsed orb with a 130×46px brand status tag and an edge-atlas panel showing node, TTFB and cache in light and dark themes.
 // @author       Zhou Sulong
 // @license      MIT
 // @match        *://*/*
@@ -15,7 +15,7 @@
 // @grant        GM_setValue
 // @grant        GM_getResourceText
 // @grant        GM_registerMenuCommand
-// @resource     cdn_rules https://raw.githubusercontent.com/zhousulong/cdn-server-info-userscript/main/cdn_rules.json?v=7.66.5
+// @resource     cdn_rules https://raw.githubusercontent.com/zhousulong/cdn-server-info-userscript/main/cdn_rules.json?v=7.66.6
 // @connect      dns.alidns.com
 // @connect      dns.google
 // @connect      1.1.1.1
@@ -62,13 +62,52 @@
     }
 
     // --- Core Info Parsing Functions ---
+    function normalizeCacheToken(value) {
+        if (!value) return 'N/A';
+        const upperVal = String(value).trim().toUpperCase();
+        if (!upperVal) return 'N/A';
+        if (/(?:^|[^A-Z0-9])(NOCACHE|NOSTORE|BYPASS|PASS)(?:[^A-Z0-9]|$)/.test(upperVal)) {
+            return 'BYPASS';
+        }
+        if (/(?:^|[^A-Z0-9])DYNAMIC(?:[^A-Z0-9]|$)/.test(upperVal)) return 'DYNAMIC';
+        if (/(?:^|[^A-Z0-9])(REVALIDATED|EXPIRED|MISS)(?:[^A-Z0-9]|$)/.test(upperVal)) {
+            return 'MISS';
+        }
+        if (
+            /(?:^|[^A-Z0-9])(STALE|UPDATING|PRERENDER|REFRESHHIT|HIT)(?:[^A-Z0-9]|$)/.test(upperVal)
+        ) {
+            return 'HIT';
+        }
+        return 'N/A';
+    }
+
+    function getServerTimingCache(h) {
+        const serverTiming = h.get('server-timing');
+        if (!serverTiming) return 'N/A';
+        const descMatch = serverTiming.match(/cdn-cache;\s*desc="?([^",;\s]+)"?/i);
+        if (descMatch && descMatch[1]) {
+            const status = normalizeCacheToken(descMatch[1]);
+            if (status !== 'N/A') return status;
+        }
+        const tokenMatch = serverTiming.match(
+            /(?:^|[,\s])cdn-cache-(hit|miss|bypass|dynamic|stale|expired|revalidated|refreshhit)(?:[,\s;]|$)/i
+        );
+        if (tokenMatch && tokenMatch[1]) {
+            return normalizeCacheToken(tokenMatch[1]);
+        }
+        return 'N/A';
+    }
+
     function getCacheStatus(h) {
         const headersToCheck = [
             h.get('mpulse_cdn_cache'), // Akamai mPulse (reliable with fetch)
+            h.get('akamai-cache-status'),
             h.get('eo-cache-status'), // Prioritize specific headers
             h.get('x-swifty-cache-status'),
             h.get('hittype'),
             h.get('hascache'), // Kestrel-based CDN
+            h.get('x-77-cache'),
+            h.get('x-keycdn-cache'),
             h.get('x-cache'),
             h.get('x-bdcdn-cache-status'),
             h.get('x-response-cache'),
@@ -89,19 +128,15 @@
         for (const value of headersToCheck) {
             if (!value) continue;
             const firstValue = value.split(',')[0].trim();
-            const upperVal = firstValue.toUpperCase();
-            // Token match with word boundaries to avoid matching substrings like "NOHIT".
-            if (/\bHIT\b/.test(upperVal)) return 'HIT';
-            if (/\bMISS\b/.test(upperVal)) return 'MISS';
-            if (/\bBYPASS\b/.test(upperVal)) return 'BYPASS';
-            if (/\bDYNAMIC\b/.test(upperVal)) return 'DYNAMIC';
-            if (/\bREVALIDATED\b/.test(upperVal)) return 'MISS';
-            if (/\bSTALE\b/.test(upperVal)) return 'HIT';
+            const normalized = normalizeCacheToken(firstValue);
+            if (normalized !== 'N/A') return normalized;
         }
         // Kestrel-based CDN: "hascache: 1" means hit, "0" miss.
         const hasCache = h.get('hascache');
         if (hasCache === '1') return 'HIT';
         if (hasCache === '0') return 'MISS';
+        const serverTimingCache = getServerTimingCache(h);
+        if (serverTimingCache !== 'N/A') return serverTimingCache;
         if (parseInt(h.get('age'), 10) > 0) return 'HIT (inferred)';
         return 'N/A';
     }
@@ -129,6 +164,143 @@
     }
 
     const customHandlers = {
+        Cloudflare: {
+            getInfo: (h) => {
+                let cache = normalizeCacheToken(h.get('cf-cache-status'));
+                if (cache === 'N/A' && parseInt(h.get('age'), 10) > 0) {
+                    cache = 'HIT (inferred)';
+                }
+                const cfRay = h.get('cf-ray');
+                const popMatch = cfRay ? cfRay.match(/([A-Z]{3})$/i) : null;
+                return {
+                    provider: 'Cloudflare',
+                    cache,
+                    pop: popMatch ? popMatch[1].toUpperCase() : 'N/A',
+                    extra: `cf-ray: ${cfRay || 'N/A'}`,
+                };
+            },
+        },
+        'AWS CloudFront': {
+            getInfo: (h) => {
+                let cache = normalizeCacheToken((h.get('x-cache') || '').split(',')[0]);
+                if (cache === 'N/A') cache = getServerTimingCache(h);
+                if (cache === 'N/A' && parseInt(h.get('age'), 10) > 0) {
+                    cache = 'HIT (inferred)';
+                }
+                let pop = 'N/A';
+                const cfPop = h.get('x-amz-cf-pop');
+                const popMatch = cfPop ? cfPop.match(/^([A-Z]{3})/i) : null;
+                if (popMatch && popMatch[1]) {
+                    pop = popMatch[1].toUpperCase();
+                } else {
+                    const stMatch = (h.get('server-timing') || '').match(
+                        /cdn-pop;\s*desc="?([A-Z]{3})/i
+                    );
+                    if (stMatch && stMatch[1]) pop = stMatch[1].toUpperCase();
+                }
+                return {
+                    provider: 'AWS CloudFront',
+                    cache,
+                    pop,
+                    extra: `x-amz-cf-id: ${h.get('x-amz-cf-id') || 'N/A'}`,
+                };
+            },
+        },
+        Fastly: {
+            getInfo: (h) => {
+                const xCache = h.get('x-cache');
+                let cache = 'N/A';
+                if (xCache) {
+                    const hops = xCache
+                        .split(',')
+                        .map((part) => part.trim())
+                        .filter(Boolean);
+                    if (hops.length > 0) {
+                        cache = normalizeCacheToken(hops[hops.length - 1]);
+                    }
+                }
+                if (cache === 'N/A') cache = getCacheStatus(h);
+
+                let pop = 'N/A';
+                const servedBy = h.get('x-served-by');
+                if (servedBy) {
+                    const match = servedBy.trim().match(/-([A-Z0-9]{3,4})$/i);
+                    if (match && match[1]) pop = match[1].toUpperCase();
+                }
+                return {
+                    provider: 'Fastly',
+                    cache,
+                    pop,
+                    extra: `x-fastly-request-id: ${h.get('x-fastly-request-id') || 'N/A'}`,
+                };
+            },
+        },
+        Vercel: {
+            getInfo: (h) => {
+                let cache = normalizeCacheToken(h.get('x-vercel-cache'));
+                if (cache === 'N/A') cache = getCacheStatus(h);
+                let pop = 'N/A';
+                const vercelPop = h.get('x-vercel-pop');
+                const vercelId = h.get('x-vercel-id');
+                if (vercelPop) {
+                    const popMatch = vercelPop.match(/^([A-Z]{3})/i);
+                    if (popMatch && popMatch[1]) pop = popMatch[1].toUpperCase();
+                }
+                if (pop === 'N/A' && vercelId) {
+                    const idMatch = vercelId.match(/^([a-z]{3})\d*/i);
+                    if (idMatch && idMatch[1]) pop = idMatch[1].toUpperCase();
+                }
+                return {
+                    provider: 'Vercel',
+                    cache,
+                    pop,
+                    extra: `x-vercel-id: ${vercelId || 'N/A'}`,
+                };
+            },
+        },
+        'Microsoft Azure CDN': {
+            getInfo: (h) => {
+                let cache = normalizeCacheToken((h.get('x-cache') || '').split(',')[0]);
+                if (cache === 'N/A' && parseInt(h.get('age'), 10) > 0) {
+                    cache = 'HIT (inferred)';
+                }
+                let pop = 'N/A';
+                const azureRef = h.get('x-azure-ref') || '';
+                const afdMatch = azureRef.match(
+                    /^\d{8}T\d{6}Z-[a-z0-9]{16}[a-z]C\d([A-Z][A-Z0-9]{2})/
+                );
+                if (afdMatch && afdMatch[1]) {
+                    pop = afdMatch[1].toUpperCase();
+                } else {
+                    const legacyMatch = azureRef.match(/Ref\s+B:\s*([A-Z]{3})EDGE/i);
+                    if (legacyMatch && legacyMatch[1]) pop = legacyMatch[1].toUpperCase();
+                }
+                return {
+                    provider: 'Microsoft Azure CDN',
+                    cache,
+                    pop,
+                    extra: `x-azure-ref: ${azureRef || 'N/A'}`,
+                };
+            },
+        },
+        CDN77: {
+            getInfo: (h) => {
+                let cache = normalizeCacheToken(h.get('x-77-cache'));
+                if (cache === 'N/A') cache = getCacheStatus(h);
+                let pop = 'N/A';
+                const popHeader = h.get('x-77-pop');
+                if (popHeader) {
+                    const match = popHeader.match(/([A-Za-z]{2,4}?)$/);
+                    if (match && match[1]) pop = match[1].toUpperCase();
+                }
+                return {
+                    provider: 'CDN77',
+                    cache,
+                    pop,
+                    extra: `x-77-nzt-ray: ${h.get('x-77-nzt-ray') || 'N/A'}`,
+                };
+            },
+        },
         'Alibaba Cloud CDN': {
             getInfo: (h) => ({
                 provider: 'Alibaba Cloud CDN',
@@ -143,24 +315,24 @@
                 let cache = 'N/A';
 
                 // Priority 1: Check server-timing cdn-cache (modern Akamai)
-                const serverTiming = h.get('server-timing');
-                if (serverTiming) {
-                    const cdnCacheMatch = serverTiming.match(/cdn-cache;\s*desc=([^,;]+)/i);
-                    if (cdnCacheMatch && cdnCacheMatch[1]) {
-                        cache = cdnCacheMatch[1].trim().toUpperCase();
+                cache = getServerTimingCache(h);
+
+                // Priority 2: Check akamai-cache-status ("Hit from child", "Miss from child, Hit from parent")
+                if (cache === 'N/A') {
+                    const akCacheStatus = h.get('akamai-cache-status');
+                    if (akCacheStatus) {
+                        cache = normalizeCacheToken(akCacheStatus.split(',')[0]);
                     }
                 }
 
-                // Priority 2: Check x-ak-cache (Akamai specific)
+                // Priority 3: Check x-ak-cache / mpulse_cdn_cache (Akamai specific)
                 if (cache === 'N/A') {
-                    const xAkCache = h.get('x-ak-cache');
+                    const xAkCache = h.get('x-ak-cache') || h.get('mpulse_cdn_cache');
                     if (xAkCache) {
-                        const status = xAkCache.toUpperCase();
-                        if (status.includes('HIT')) {
-                            cache = 'HIT';
-                        } else if (status.includes('MISS')) {
-                            cache = 'MISS';
-                        } else if (status.includes('ERROR')) {
+                        const status = normalizeCacheToken(xAkCache.split(',')[0]);
+                        if (status !== 'N/A') {
+                            cache = status;
+                        } else if (xAkCache.toUpperCase().includes('ERROR')) {
                             cache = 'ERROR';
                         }
                     }
@@ -189,7 +361,11 @@
 
                 // Fallback to generic cache status
                 if (cache === 'N/A') {
-                    cache = getCacheStatus(h);
+                    cache = h.get('x-timer')
+                        ? parseInt(h.get('age'), 10) > 0
+                            ? 'HIT (inferred)'
+                            : 'N/A'
+                        : getCacheStatus(h);
                 }
 
                 let pop = 'N/A';
@@ -205,9 +381,20 @@
                     }
                 }
 
-                // Strategy 2: x-served-by (standard Akamai)
-                // e.g. "cache-lga1234-..."; capture the 3-letter POP code, not the digits.
+                // Strategy 2: akamai-request-bc (e.g. n=US_CA_ELSEGUNDO)
                 if (pop === 'N/A') {
+                    const reqBc = h.get('akamai-request-bc');
+                    if (reqBc) {
+                        const bcMatch = reqBc.match(/n=([A-Z]{2})_(?:[A-Z0-9]+_)?([A-Z0-9]+)/i);
+                        if (bcMatch && bcMatch[1] && bcMatch[2]) {
+                            pop = `${bcMatch[1].toUpperCase()}-${bcMatch[2].toUpperCase()}`;
+                        }
+                    }
+                }
+
+                // Strategy 3: x-served-by (standard Akamai; skip upstream Fastly x-served-by when x-timer is present)
+                // e.g. "cache-lga1234-..."; capture the 3-letter POP code, not the digits.
+                if (pop === 'N/A' && !h.get('x-timer') && !h.get('x-fastly-request-id')) {
                     const servedBy = h.get('x-served-by');
                     if (servedBy) {
                         const match = servedBy.match(/cache-([a-z]{3})\d*/i);
@@ -215,7 +402,7 @@
                     }
                 }
 
-                // Strategy 3: EdgeScape geo headers (fallback for location info)
+                // Strategy 4: EdgeScape geo headers (fallback for location info)
                 if (pop === 'N/A') {
                     const country = h.get('x-visitor-country');
                     const continent = h.get('x-visitor-continent');
@@ -263,10 +450,17 @@
                 const eoCache = h.get('eo-cache-status');
                 const nwsLookup = h.get('x-cache-lookup');
                 if (eoCache) {
-                    cache = eoCache.toUpperCase();
+                    cache = normalizeCacheToken(eoCache);
+                    if (cache === 'N/A') cache = eoCache.toUpperCase();
                 } else if (nwsLookup) {
                     const firstPart = nwsLookup.split(',')[0].trim();
-                    cache = firstPart.replace('Cache ', '').toUpperCase();
+                    const normalizedLookup = normalizeCacheToken(
+                        firstPart.replace(/hit\s*from.*/i, 'HIT')
+                    );
+                    cache =
+                        normalizedLookup !== 'N/A'
+                            ? normalizedLookup
+                            : firstPart.replace(/^Cache\s+/i, '').toUpperCase();
                 } else {
                     cache = getCacheStatus(h);
                 }
@@ -320,16 +514,28 @@
         },
         Gcore: {
             getInfo: (h, rule) => {
-                let cache = h.get('cache') || 'N/A';
+                let cache = 'N/A';
+                const rawCache = h.get('cache');
+                if (rawCache) {
+                    cache = normalizeCacheToken(rawCache.split(',')[0]);
+                    if (cache === 'N/A') cache = rawCache.split(',')[0].trim().toUpperCase();
+                }
                 if (cache === 'N/A') cache = getCacheStatus(h);
-                else cache = cache.toUpperCase();
+
+                let pop = 'N/A';
+                const nodeId = h.get('x-id-fe') || h.get('x-id') || '';
+                const popMatch = nodeId.match(/^([a-z]{2,4}\d+)-/i);
+                if (popMatch && popMatch[1]) {
+                    pop = popMatch[1].toUpperCase();
+                }
 
                 const traceparent = h.get('traceparent') || h.get('x-id') || 'N/A';
 
                 return {
                     provider: 'Gcore',
                     cache: cache,
-                    pop: 'N/A',
+                    pop: pop,
+                    popKind: pop !== 'N/A' ? 'node-code' : undefined,
                     extra: `ID: ${traceparent.split('-')[1] || traceparent}`,
                 };
             },
@@ -365,10 +571,6 @@
                 let pop = 'N/A';
                 // Prioritize x-via as it contains more detailed POP info
                 const via = h.get('x-via') || h.get('via');
-
-                console.log('[CDNetworks] via:', via);
-                console.log('[CDNetworks] x-via:', h.get('x-via'));
-
                 if (via) {
                     // Try to extract alphabetic codes first (e.g., PS-FOC, PS-NTG)
                     // Avoid pure numeric codes like CS-000
@@ -376,11 +578,9 @@
                     let match;
                     while ((match = regex.exec(via)) !== null) {
                         const code = match[2];
-                        console.log('[CDNetworks] Found:', code, 'HasLetter:', /[A-Z]/.test(code));
                         // Only accept codes that contain at least one letter
                         if (/[A-Z]/.test(code)) {
                             pop = code.toUpperCase();
-                            console.log('[CDNetworks] Selected POP:', pop);
                             break;
                         }
                     }
@@ -488,19 +688,27 @@
                 let cache = 'N/A';
                 const xHCache = h.get('x-h-cache-status');
                 const xCacheStatus = h.get('x-cache-status');
+                const via = h.get('via');
 
                 if (xHCache) {
-                    cache = xHCache.toUpperCase();
+                    const normalized = normalizeCacheToken(xHCache.split(',')[0]);
+                    cache = normalized !== 'N/A' ? normalized : xHCache.toUpperCase();
                 } else if (xCacheStatus) {
-                    cache = xCacheStatus.toUpperCase();
+                    const normalized = normalizeCacheToken(xCacheStatus.split(',')[0]);
+                    cache = normalized !== 'N/A' ? normalized : xCacheStatus.toUpperCase();
                 } else if (h.get('nginx-hit') === '1') {
                     cache = 'HIT';
-                } else {
+                } else if (via) {
+                    const viaCacheMatch = via.match(/(?:^|[,\[])(TCP_[A-Z_]+)(?:[,\]])/i);
+                    if (viaCacheMatch && viaCacheMatch[1]) {
+                        cache = normalizeCacheToken(viaCacheMatch[1]);
+                    }
+                }
+                if (cache === 'N/A') {
                     cache = getCacheStatus(h);
                 }
 
                 let pop = 'N/A';
-                const via = h.get('via');
                 if (via) {
                     const match = via.match(/(?:HCDN|CHN)-([a-zA-Z0-9]+)/i);
                     if (match) {
@@ -541,17 +749,18 @@
                 const ohcCacheHit = h.get('ohc-cache-hit');
                 const xCacheStatus = h.get('x-cache-status');
 
-                if (ohcCacheHit) {
+                if (xCacheStatus) {
+                    const normalized = normalizeCacheToken(xCacheStatus.split(',')[0]);
+                    cache = normalized !== 'N/A' ? normalized : xCacheStatus.toUpperCase();
+                } else if (ohcCacheHit) {
                     cache = 'HIT';
-                } else if (xCacheStatus) {
-                    cache = xCacheStatus.toUpperCase();
                 } else {
                     cache = getCacheStatus(h);
                 }
 
                 let pop = 'N/A';
                 if (ohcCacheHit) {
-                    const popMatch = ohcCacheHit.match(/([a-z]+\d+)/i);
+                    const popMatch = ohcCacheHit.match(/([a-z]+\d+[a-z0-9]*)/i);
                     if (popMatch && popMatch[1]) {
                         pop = popMatch[1].toUpperCase();
                     }
@@ -598,18 +807,29 @@
                 // Priority 1: x-bdcdn-cache-status
                 const bdcdnCache = h.get('x-bdcdn-cache-status');
                 if (bdcdnCache) {
-                    cache = bdcdnCache.replace('TCP_', '').toUpperCase();
+                    const normalized = normalizeCacheToken(bdcdnCache.split(',')[0]);
+                    cache =
+                        normalized !== 'N/A'
+                            ? normalized
+                            : bdcdnCache.replace('TCP_', '').toUpperCase();
                 } else {
                     // Priority 2: x-response-cache
                     const responseCache = h.get('x-response-cache');
                     if (responseCache) {
-                        cache = responseCache.replace('edge_', '').toUpperCase();
+                        const normalized = normalizeCacheToken(responseCache.split(',')[0]);
+                        cache =
+                            normalized !== 'N/A'
+                                ? normalized
+                                : responseCache.replace('edge_', '').toUpperCase();
                     } else {
                         // Priority 3: server-timing
                         const serverTiming = h.get('server-timing');
                         if (serverTiming) {
                             const match = serverTiming.match(/cdn-cache;desc=([^,]+)/);
-                            if (match) cache = match[1].toUpperCase();
+                            if (match) {
+                                const normalized = normalizeCacheToken(match[1]);
+                                cache = normalized !== 'N/A' ? normalized : match[1].toUpperCase();
+                            }
                         }
                     }
                 }
@@ -619,7 +839,10 @@
                     const ttTrace = h.get('x-tt-trace-tag');
                     if (ttTrace) {
                         const match = ttTrace.match(/cdn-cache=([^;]+)/);
-                        if (match) cache = match[1].toUpperCase();
+                        if (match) {
+                            const normalized = normalizeCacheToken(match[1]);
+                            cache = normalized !== 'N/A' ? normalized : match[1].toUpperCase();
+                        }
                     }
                 }
                 if (cache === 'N/A') cache = getCacheStatus(h);
@@ -627,21 +850,20 @@
                 let pop = 'N/A';
                 const viaHeader = h.get('via');
                 if (viaHeader) {
-                    // Try to extract from "cache17.jswuxi-ct32" -> "JSWUXI"
-                    let match = viaHeader.match(/cache\d+\.([a-z]+)/i);
-                    if (match && match[1]) {
-                        pop = match[1].toUpperCase();
-                    } else {
-                        // Keep opaque numeric node IDs intact rather than treating CN as a POP.
-                        match = viaHeader.match(/(?:ens-)?live\d+\.(cn\d+)/i);
+                    pop = getAlibabaViaPop(viaHeader);
+                    if (pop === 'N/A') {
+                        // Try city-bearing node names like "cache17.jswuxi-ct32" -> "JSWUXI", skipping L2 nodes.
+                        let match = viaHeader.match(/cache\d+\.(?!l2)([a-z]{3,})/i);
                         if (match && match[1]) {
                             pop = match[1].toUpperCase();
                         } else {
-                            pop = getAlibabaViaPop(viaHeader);
+                            // Keep opaque numeric node IDs intact rather than treating CN as a POP.
+                            match = viaHeader.match(/(?:ens-)?live\d+\.(cn\d+)/i);
+                            if (match && match[1]) {
+                                pop = match[1].toUpperCase();
+                            }
                         }
                     }
-                } else {
-                    pop = getAlibabaViaPop(viaHeader);
                 }
 
                 const traceId =
@@ -757,13 +979,16 @@
         CacheFly: {
             getInfo: (h, rule) => {
                 let cache = 'N/A';
-                // x-cf3: H = HIT, M = MISS
+                // x-cf3: H = HIT, M = MISS, P = PASS/BYPASS, R = REVALIDATED/MISS
                 const cf3 = h.get('x-cf3');
                 if (cf3) {
-                    if (cf3.toUpperCase() === 'H') {
+                    const code = cf3.trim().toUpperCase();
+                    if (code === 'H') {
                         cache = 'HIT';
-                    } else if (cf3.toUpperCase() === 'M') {
+                    } else if (code === 'M' || code === 'R') {
                         cache = 'MISS';
+                    } else if (code === 'P') {
+                        cache = 'BYPASS';
                     }
                 } else {
                     cache = getCacheStatus(h);
@@ -1432,6 +1657,8 @@
             '<svg viewBox="36 70 86 106"><path fill="currentColor" d="M69.7 106.4c4.8 13.2 19.4 20.1 32.6 15.3 13.2-4.8 20.1-19.4 15.3-32.6C112.8 75.9 98.2 69 85 73.8s-20.1 19.4-15.3 32.6z"/><path fill="currentColor" fill-opacity="0.75" d="M49.1 149.7c-5 8.8-1.9 20 7 25 8.8 5 20.1 1.9 25-7 5-8.8 1.9-20-7-25-8.7-5-20-1.8-25 7z"/><path fill="currentColor" fill-opacity="0.55" d="M38 117.9c-1.2 5.8 2.6 11.4 8.3 12.5 5.8 1.2 11.4-2.6 12.5-8.3 1.2-5.8-2.6-11.4-8.3-12.5-5.7-1.2-11.3 2.5-12.5 8.3z"/></svg>',
         HAProxy:
             '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M9.75 13.75h-3.5v-3.5h3.5zm4-4h-3.5v-3.5h3.5zm0 8h-3.5v-3.5h3.5zm4-4h-3.5v-3.5h3.5zm-1-8h-2.5v-2.5h2.5zm-7 0h-2.5v-2.5h2.5zm-4 4h-2.5v-2.5h2.5zm0 7h-2.5v-2.5h2.5zm15 0h-2.5v-2.5h2.5zm0-7h-2.5v-2.5h2.5zM3 6.5H1.5V5H3ZM6.5 3H5V1.5h1.5zm4-1.5H9V0h1.5zm-9 9H0V9h1.5Zm19.5-4V5h1.5v1.5ZM17.5 3V1.5H19V3Zm-4-1.5V0H15v1.5zm9 9V9H24v1.5zM9.75 20.75h-2.5v-2.5h2.5zm7 0h-2.5v-2.5h2.5zM22.5 19H21v-1.5h1.5zM19 22.5h-1.5V21H19ZM15 24h-1.5v-1.5H15Zm9-9h-1.5v-1.5H24ZM1.5 19v-1.5H3V19ZM5 22.5V21h1.5v1.5zM9 24v-1.5h1.5V24Zm-9-9v-1.5h1.5V15Z"/></svg>',
+        Tengine:
+            '<svg viewBox="0 0 32 24"><path fill="currentColor" d="M8.4 3h20.6l-1.3 4.8h-7.4l-3.2 13.2h-5.6l3.2-13.2H7.1z"/><path fill="currentColor" fill-opacity="0.7" d="M2.6 10.2h8.1l-.9 3.6H1.7z"/><path fill="currentColor" fill-opacity="0.45" d="M1 16h7.2l-.9 3.4H.1z"/></svg>',
     };
 
     // --- Region Detection Logic ---
@@ -2900,6 +3127,7 @@
             'microsoft-iis',
             'nginx',
             'openresty',
+            'tengine',
             'tomcat',
             'traefik',
             'uvicorn',
@@ -2909,13 +3137,14 @@
             .trim()
             .split(/[\s/;(]/)[0]
             .toLowerCase();
+        if (providerName && providerName !== 'unknown') {
+            return webServerNames.has(providerName) ? 'WEB SERVER' : 'NETWORK SERVICE';
+        }
         const serverName = String(server || '')
             .trim()
             .split(/[\s/;(]/)[0]
             .toLowerCase();
-        return webServerNames.has(providerName) || webServerNames.has(serverName)
-            ? 'WEB SERVER'
-            : 'NETWORK SERVICE';
+        return webServerNames.has(serverName) ? 'WEB SERVER' : 'NETWORK SERVICE';
     }
 
     function updateProviderCaption(host, provider, server) {

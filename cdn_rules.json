@@ -8,7 +8,10 @@
             "x-reference-error": null,
             "server-timing": "ak_p",
             "x-visitor-country": null,
-            "x-visitor-continent": null
+            "x-visitor-continent": null,
+            "akamai-grn": null,
+            "akamai-cache-status": null,
+            "akamai-request-bc": null
         },
         "server": "AkamaiGHost",
         "cookies": {
@@ -55,7 +58,7 @@
             "edgeone-pages": null,
             "x-daa-tunnel": null
         },
-        "server": "Lego Server|edgeone-pages|CloudWAF|SLT-MID",
+        "server": "TencentEdgeOne|Lego Server|edgeone-pages|CloudWAF|SLT-MID|NWSs",
         "id_header": "x-nws-log-uuid",
         "cnames": [
             "cdntip",
@@ -174,7 +177,7 @@
     },
     "Medianova": {
         "headers": {
-            "x-edge-location": null,
+            "x-edge-location": "^[A-Z]{2,3}-\\d+$",
             "x-mnrequest-id": null,
             "x-mserver": null,
             "x-origin-server": "MNCDN"
@@ -451,9 +454,12 @@
     },
     "KeyCDN": {
         "headers": {
-            "x-keycdn-cache": null
+            "x-keycdn-cache": null,
+            "x-edge-location": "^[a-z]{4,}$"
         },
-        "server": "keycdn-engine",
+        "server": "keycdn(?:-engine)?",
+        "pop_header": "x-edge-location",
+        "pop_regex": "^([a-z0-9]+)$",
         "cnames": ["kxcdn"],
         "priority": 8
     },
@@ -500,7 +506,7 @@
             "x-qc-cache": null
         },
         "pop_header": "x-qc-pop",
-        "pop_regex": "^[A-Z]{2}-[A-Z]{2}-([A-Z]{3,4})-",
+        "pop_regex": "^[A-Z]{2}-[A-Z]{2}-([A-Z]{2,4})(?:-|$)",
         "cnames": ["quicns", "quic.cloud"],
         "priority": 9
     },

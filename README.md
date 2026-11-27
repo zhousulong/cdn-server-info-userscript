@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-7.66.5-blue.svg)
+![Version](https://img.shields.io/badge/version-7.66.6-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Tampermonkey](https://img.shields.io/badge/Tampermonkey-Compatible-orange.svg)
 
@@ -208,6 +208,19 @@
 ---
 
 ## 📋 版本更新
+
+### v7.66.6 (2026-11-27) - 修正 CDN 缓存与节点识别并补全 Tengine 图标
+
+#### 🔍 CDN 缓存与节点修正
+
+- **缓存状态标准化**：新增 `normalizeCacheToken` 与 `getServerTimingCache`，统一识别 `TCP_HIT`、`TCP_MEM_HIT`、`TCP_MISS`、`CONFIG_NOCACHE`、`RefreshHit` 与 `server-timing` 中的 `cdn-cache` 状态，并补充 `akamai-cache-status`、`x-77-cache`、`x-keycdn-cache` 检测。
+- **规则与边界收敛**：`Akamai` 补充 `akamai-grn`、`akamai-cache-status`、`akamai-request-bc`；`Tencent Cloud CDN` 补充 `TencentEdgeOne` / `NWSs`；`KeyCDN` 与 `Medianova` 按格式隔离 `x-edge-location`，避免相互误判；`QUIC.cloud` 兼容 2-4 位 POP 提取。
+- **多厂商处理器修正**：优化 `Cloudflare`、`AWS CloudFront`、`Fastly`（回源多层 `x-cache` 取末跳）、`Vercel`（优先 `x-vercel-pop`）、`Microsoft Azure CDN`（`x-azure-ref` POP 提取）、`CDN77`、`Akamai`、`Tencent Cloud CDN`、`Gcore`、`Huawei Cloud CDN`、`Baidu Cloud CDN`、`ByteDance CDN`（跳过 L2 节点提取边缘 POP）与 `CacheFly`（`x-cf3` 的 `P`/`R` 状态映射）。
+- **角色判断修复**：`getProviderRole` 仅在无已知 CDN 命中时回退检查 `Server` 源站头，避免源站透传 `nginx` / `gunicorn` 时把 CDN 误标为 `WEB SERVER`。
+
+#### 🧩 品牌标识
+
+- **新增 Tengine 图标**：按单色 `currentColor` SVG 规范补全 `Tengine` Logo，并在 `getProviderRole` 补充 `tengine` 归类为 `WEB SERVER`，附带回归测试。
 
 ### v7.66.5 (2026-11-27) - 补全 Web Server Logo
 

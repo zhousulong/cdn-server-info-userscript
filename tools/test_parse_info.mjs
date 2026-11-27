@@ -206,6 +206,8 @@ check('Web server logos and roles cover common origin servers', () => {
         ['Varnish', cdnIcons.Varnish],
         ['HAProxy', cdnIcons.HAProxy],
         ['Angie/1.4.0', cdnIcons.Angie],
+        ['Tengine', cdnIcons.Tengine],
+        ['Tengine/2.3.3', cdnIcons.Tengine],
     ];
     for (const [serverHeader, expectedIcon] of cases) {
         const result = parse({ server: serverHeader });
@@ -244,6 +246,179 @@ check('STALE is treated as HIT', () => {
 
 check('REVALIDATED is treated as MISS', () => {
     assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'REVALIDATED' })), 'MISS');
+});
+
+check('Underscore-delimited and RefreshHit cache tokens normalize accurately', () => {
+    assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'TCP_HIT' })), 'HIT');
+    assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'TCP_MEM_HIT' })), 'HIT');
+    assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'TCP_MISS' })), 'MISS');
+    assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'CONFIG_NOCACHE' })), 'BYPASS');
+    assert.equal(getCacheStatus(makeHeaders({ 'x-cache': 'RefreshHit from cloudfront' })), 'HIT');
+});
+
+check('Cloudflare ignores upstream Vercel cache when Cloudflare status is present', () => {
+    const result = parse({
+        server: 'cloudflare',
+        'cf-ray': 'a60dcb9abbf4c10b-LAX',
+        'cf-cache-status': 'DYNAMIC',
+        'x-vercel-cache': 'HIT',
+    });
+    assert.equal(result.provider, 'Cloudflare');
+    assert.equal(result.cache, 'DYNAMIC');
+    assert.equal(result.pop, 'LAX');
+});
+
+check('Fastly shielding reads the edge hop cache status and keeps NETWORK SERVICE role', () => {
+    const result = parse({
+        server: 'gunicorn',
+        'x-cache': 'MISS, HIT, HIT',
+        'x-served-by': 'cache-iad-khef600042-IAD, cache-bur-kbur8200109-BUR',
+        'x-timer': 'S1795747478.961157,VS0,VE2',
+    });
+    assert.equal(result.provider, 'Fastly');
+    assert.equal(result.cache, 'HIT');
+    assert.equal(result.pop, 'BUR');
+    assert.equal(getProviderRole(result.provider, result.server), 'NETWORK SERVICE');
+});
+
+check('Akamai parses akamai-cache-status, akamai-request-bc, and avoids Fastly x-served-by', () => {
+    const dell = parse({
+        'akamai-cache-status': 'Hit from child',
+        'akamai-grn': '0.caa6dc17.1795747603.2ab1af50',
+        'akamai-request-bc': '[a=23.220.166.202,b=716287824,c=g,n=US_CA_ELSEGUNDO,o=20940]',
+    });
+    assert.equal(dell.provider, 'Akamai');
+    assert.equal(dell.cache, 'HIT');
+    assert.equal(dell.pop, 'US-ELSEGUNDO');
+
+    const adobe = parse({
+        'akamai-cache-status': 'Miss from child, Hit from parent',
+        'server-timing': 'ak_p; desc="106c798d6c410"',
+        'x-served-by': 'cache-iad-kiad7000165-IAD, cache-bur-kbur8200134-BUR',
+        'x-timer': 'S1795626546.903814,VS0,VE0',
+    });
+    assert.equal(adobe.provider, 'Akamai');
+    assert.equal(adobe.cache, 'MISS');
+    assert.equal(adobe.pop, 'N/A');
+});
+
+check('Azure Front Door extracts POP from x-azure-ref and normalizes x-cache', () => {
+    const bypass = parse({
+        'x-azure-ref': '20261127T024511Z-17569f4bcd8hh822hC1LAXutyw00000001b0000000001szz',
+        'x-cache': 'CONFIG_NOCACHE',
+    });
+    assert.equal(bypass.provider, 'Microsoft Azure CDN');
+    assert.equal(bypass.cache, 'BYPASS');
+    assert.equal(bypass.pop, 'LAX');
+
+    const hit = parse({
+        'x-azure-ref': '20261127T024438Z-16594b599fcjx6g2hC1BY15chc0000001fzg000000003k6w',
+        'x-cache': 'TCP_HIT',
+    });
+    assert.equal(hit.provider, 'Microsoft Azure CDN');
+    assert.equal(hit.cache, 'HIT');
+    assert.equal(hit.pop, 'BY1');
+});
+
+check('Vercel prioritizes x-vercel-pop over x-vercel-id region', () => {
+    const result = parse({
+        'x-vercel-cache': 'HIT',
+        'x-vercel-id': 'sfo1::8nf2n-1795747478031-2fee6ffd06dc',
+        'x-vercel-pop': 'LAX54-P1',
+    });
+    assert.equal(result.provider, 'Vercel');
+    assert.equal(result.cache, 'HIT');
+    assert.equal(result.pop, 'LAX');
+});
+
+check('KeyCDN and Medianova do not collide on x-edge-location', () => {
+    const keycdn = parse({
+        server: 'keycdn',
+        'x-cache': 'HIT',
+        'x-edge-location': 'usla',
+    });
+    assert.equal(keycdn.provider, 'KeyCDN');
+    assert.equal(keycdn.cache, 'HIT');
+    assert.equal(keycdn.pop, 'USLA');
+
+    const medianova = parse({
+        server: 'MNCDN-176140',
+        'x-cache-status': 'Edge : HIT, ',
+        'x-edge-location': 'US-387',
+    });
+    assert.equal(medianova.provider, 'Medianova');
+    assert.equal(medianova.cache, 'HIT');
+    assert.equal(medianova.pop, 'US');
+});
+
+check('Gcore, CDN77, and CacheFly extract normalized cache and edge POP', () => {
+    const gcore = parse({
+        server: 'nginx',
+        cache: 'HIT, MISS',
+        'x-id-fe': 'la1-hw-edge-gc10',
+    });
+    assert.equal(gcore.provider, 'Gcore');
+    assert.equal(gcore.cache, 'HIT');
+    assert.equal(gcore.pop, 'LA1');
+    assert.equal(getProviderRole(gcore.provider, gcore.server), 'NETWORK SERVICE');
+
+    const cdn77 = parse({
+        server: 'CDN77-Turbo',
+        'x-77-cache': 'MISS',
+        'x-77-pop': 'losangelesUSCA',
+        'x-nextjs-cache': 'HIT',
+    });
+    assert.equal(cdn77.provider, 'CDN77');
+    assert.equal(cdn77.cache, 'MISS');
+    assert.equal(cdn77.pop, 'USCA');
+
+    const cachefly = parse({
+        server: 'CFS 1124',
+        'x-cf1': '28787:fN.lax1:co:1795605746:cacheN.lax1-01:P',
+        'x-cf3': 'P',
+    });
+    assert.equal(cachefly.provider, 'CacheFly');
+    assert.equal(cachefly.cache, 'BYPASS');
+    assert.equal(cachefly.pop, 'LAX1');
+});
+
+check('ByteDance, Baidu, Huawei, and Alibaba handle L2/miss headers accurately', () => {
+    const bytedance = parse({
+        'x-tt-trace-tag': 'id=03;cdn-cache=miss;type=dyn',
+        'x-bdcdn-cache-status': 'TCP_MEM_HIT',
+        via: 'cache53.l2ea120-5[61,61,200-0,M], ens-cache12.cn8686[66,65,200-0,M]',
+    });
+    assert.equal(bytedance.provider, 'ByteDance CDN');
+    assert.equal(bytedance.cache, 'HIT');
+    assert.equal(bytedance.pop, 'CN8686');
+
+    const baidu = parse({
+        'ohc-cache-hit': 'lygct51 [1], csix95 [1]',
+        'x-cache-status': 'MISS',
+    });
+    assert.equal(baidu.provider, 'Baidu Cloud CDN');
+    assert.equal(baidu.cache, 'MISS');
+    assert.equal(baidu.pop, 'LYGCT51');
+
+    const huawei = parse({
+        server: 'openresty',
+        age: '1',
+        'x-ccdn-cachettl': '2592000',
+        via: 'CHN-JSyangzhou-AREACT6-CACHE2[351,TCP_MISS,354]',
+    });
+    assert.equal(huawei.provider, 'Huawei Cloud CDN');
+    assert.equal(huawei.cache, 'MISS');
+    assert.equal(huawei.pop, 'JS-YANGZHOU');
+    assert.equal(getProviderRole(huawei.provider, huawei.server), 'NETWORK SERVICE');
+
+    const alibaba = parse({
+        eagleid: 'b465c72f17957475508201524e',
+        'server-timing': 'cdn-cache; desc=Hit, request_time=0.002',
+        via: 'ens-cache19.cn9603[2,0]',
+    });
+    assert.equal(alibaba.provider, 'Alibaba Cloud CDN');
+    assert.equal(alibaba.cache, 'HIT');
+    assert.equal(alibaba.pop, 'CN9603');
 });
 
 check('Header values are HTML-escaped', () => {
