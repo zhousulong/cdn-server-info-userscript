@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-7.66.4-blue.svg)
+![Version](https://img.shields.io/badge/version-7.66.5-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Tampermonkey](https://img.shields.io/badge/Tampermonkey-Compatible-orange.svg)
 
@@ -208,6 +208,15 @@
 ---
 
 ## 📋 版本更新
+
+### v7.66.5 (2026-11-27) - 补全 Web Server Logo
+
+#### 🧩 品牌标识
+
+- **新增 Web Server 图标**：按单色 `currentColor` SVG 规范补全 `Caddy`、`lighttpd`、`Envoy`、`Gunicorn`、`Jetty`、`Kestrel`、`Microsoft-IIS`、`Tomcat`、`Traefik`、`Uvicorn`、`Varnish` 与 `HAProxy` 共 12 个服务端 Logo。
+- **完善匹配与别名**：`getProviderIcon` 新增首段 token 拆分与别名映射（`IIS` → `Microsoft-IIS`、`Apache Tomcat`/`Apache-Coyote` → `Tomcat`），修复短名称与带括号/版本号响应头的图标识别。
+- **补齐角色分类**：`getProviderRole` 补充 `angie`、`apache-coyote`、`haproxy`、`lighttpd`、`microsoft-iis`，并兼容 `Jetty(...)` 等带括号格式识别为 `WEB SERVER`。
+- **回归校验**：在 `tools/test_parse_info.mjs` 新增常见源站响应头匹配与全量 SVG 规范测试。
 
 ### v7.66.4 (2026-11-12) - 主题误判修复
 
